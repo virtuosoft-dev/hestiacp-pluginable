@@ -329,6 +329,17 @@ The plugin folder must have been initially installed using git and therefore sho
 
 An optional update script can be included with the plugin. Unlike the install and uninstall scripts; the update script does not need to be registered. Updates do not trigger the install script; but you may wish to invoke it on update's behalf. The update script will be passed two parameters; the current installed version (i.e. `v1.0.0`) and the newly installed version (i.e. `v2.0.0`). The optional update script is executed if present and only after after the repo has been updated. The update script feature allows plugin authors to make critical changes and apply patches if necessary to accomodate specific upgrade version migrations.
 
+#### Private repositories and GitHub tokens
+Private repositories can receive automatic updates too. Create a fine-grained personal access token scoped to the repository (Repository permissions: Contents = Read-only) and store it as a `.tkn` file named after the plugin without its `hcpp-` prefix, inside HestiaCP's root-only tokens directory:
+
+```
+sudo install -d -m 700 /usr/local/hestia/data/hcpp/tokens
+sudo install -m 600 /dev/null /usr/local/hestia/data/hcpp/tokens/webscale.tkn
+sudo nano /usr/local/hestia/data/hcpp/tokens/webscale.tkn
+```
+
+For example, the plugin `hcpp-webscale` reads `/usr/local/hestia/data/hcpp/tokens/webscale.tkn` and uses the file's content as the GitHub token (git authenticates as `x-access-token`). Pluginable uses the token for the GitHub release check, the Server > Updates version column, and `git fetch` while updating the plugin. The token is passed to git through a credential helper that reads the file at run time, so it is never written to the repo's `.git/config`, logged, or placed on a command line. If the `.tkn` file is missing, or the token is rejected, pluginable falls back to anonymous access so public plugins behave exactly as before. Pluginable's uninstall keeps the `tokens` directory; delete the `.tkn` file to stop using it and revoke the token on GitHub when it is no longer needed.
+
 
 &nbsp;
 ### Debug Logging

@@ -17,6 +17,7 @@ global $hcpp;
 if ( !class_exists( 'HCPP') ) {
     class HCPP {
         public $folder_ports = '/usr/local/hestia/data/hcpp/ports';
+        public $github_tokens_dir = '/usr/local/hestia/data/hcpp/tokens';
         public $prefixes = ['hcpp_', 'v_'];
         public $hcpp_filters = [];
         public $hcpp_filter_count = 0;
@@ -355,32 +356,159 @@ if ( !class_exists( 'HCPP') ) {
                     'User-Agent: HestiaCP-Pluginable',
                     'Accept: application/vnd.github.v3+json'
                 ];
-        
-                // Initialize a cURL session
-                $ch = curl_init();
-                curl_setopt($ch, CURLOPT_URL, $apiUrl);
-                curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-        
-                // Execute the cURL request
-                $response = curl_exec($ch);
-                $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                curl_close($ch);
-        
-                // Check if the request was successful
-                if ($httpCode === 200) {
-                    $data = json_decode($response, true);
-                    if (isset($data['tag_name'])) {
-                        $this->log('Latest release tag found: ' . $data['tag_name']);
-                        return $data['tag_name'];
+                // Use the optional GitHub token to reach private repos
+                $credentials = $this->get_github_credentials( $repo );
+                $attempts = [ '' ];
+                if ( $credentials !== null ) {
+                    $this->log('Using GitHub token from ' . $credentials['file']);
+                    $attempts = [ 'Authorization: Bearer ' . $credentials['token'], '' ];
+                }
+                foreach ( $attempts as $authHeader ) {
+                    $requestHeaders = $headers;
+                    if ( $authHeader !== '' ) {
+                        $requestHeaders[] = $authHeader;
                     }
-                } else {
+
+                    // Initialize a cURL session
+                    $ch = curl_init();
+                    curl_setopt($ch, CURLOPT_URL, $apiUrl);
+                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+                    curl_setopt($ch, CURLOPT_HTTPHEADER, $requestHeaders);
+
+                    // Execute the cURL request
+                    $response = curl_exec($ch);
+                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+                    curl_close($ch);
+
+                    // Check if the request was successful
+                    if ($httpCode === 200) {
+                        $data = json_decode($response, true);
+                        if (isset($data['tag_name'])) {
+                            $this->log('Latest release tag found: ' . $data['tag_name']);
+                            return $data['tag_name'];
+                        }
+                        $this->log('No release tag found in GitHub response');
+                        return null;
+                    }
+
+                    // A rejected token must not break public repos: retry anonymously
+                    if ( $httpCode === 401 && $authHeader !== '' ) {
+                        $this->log('GitHub token rejected (HTTP 401), retrying without it');
+                        continue;
+                    }
                     $this->log('Failed to fetch latest release tag. HTTP Code: ' . $httpCode);
+                    return null;
                 }
             } else {
                 $this->log('Invalid GitHub URL: ' . $url);
             }
             return null;
+        }
+
+        /**
+         * Read the optional GitHub token for a plugin from the tokens
+         * directory (/usr/local/hestia/data/hcpp/tokens). The token file is
+         * named after the plugin without its hcpp- prefix and with the .tkn
+         * extension, e.g. tokens/webscale.tkn for hcpp-webscale; the file
+         * content is the token itself. Git authenticates as x-access-token.
+         *
+         * @param string $name The plugin name (hcpp- prefix optional).
+         * @return array|null ['user' => ..., 'token' => ..., 'file' => ...] or null.
+         */
+        public function get_github_credentials( $name ) {
+            $name = preg_replace( '/^hcpp-/', '', trim( $name ) );
+            $name = preg_replace( '/\.tkn$/', '', $name );
+            if ( $name === '' ) {
+                return null;
+            }
+            $file = $this->github_tokens_dir . '/' . basename( $name ) . '.tkn';
+            if ( !is_file( $file ) || !is_readable( $file ) ) {
+                return null;
+            }
+            $token = @file_get_contents( $file );
+            if ( $token === false ) {
+                return null;
+            }
+            $token = trim( $token );
+            if ( $token === '' ) {
+                return null;
+            }
+            if ( ( @fileperms( $file ) & 0004 ) !== 0 ) {
+                $this->log( 'Warning: ' . $file . ' is world-readable; make it 0600' );
+            }
+            return [ 'user' => 'x-access-token', 'token' => $token, 'file' => $file ];
+        }
+
+        /**
+         * Build the git option that supplies the stored GitHub token as HTTPS
+         * credentials. The token is read by the shell helper at run time so it
+         * never appears in the command line or the log.
+         *
+         * @param string $name The plugin name (hcpp- prefix optional).
+         * @return string The git option, or '' when no token is available.
+         */
+        public function get_git_auth_args( $name = '' ) {
+            $credentials = $this->get_github_credentials( $name );
+            if ( $credentials === null ) {
+                return '';
+            }
+            $file = $credentials['file'];
+            $helper = '!f() { if [ "$1" = get ]; then echo username=' . $credentials['user']
+                . '; echo "password=$(' . "sed -n 's/#.*//; /[^[:space:]]/p' " . $file
+                . ' | head -1 | tr -d \'[:space:]\')"; fi; }; f';
+            return '-c credential.helper=' . escapeshellarg( $helper );
+        }
+
+        /**
+         * Run git commands in a folder, using the stored GitHub token for
+         * GitHub remotes when present. If the authenticated attempt fails
+         * (e.g. an expired token on a public repo), retry anonymously so
+         * public plugins keep updating.
+         *
+         * @param string $folder The git repository folder.
+         * @param array $commands Git argument strings, run in order.
+         * @return string Combined output of the last attempt.
+         */
+        public function run_git_commands( $folder, $commands ) {
+            $origin = [];
+            exec( 'cd ' . $folder . ' && git remote get-url origin 2>/dev/null', $origin );
+            $origin = trim( implode( '', $origin ) );
+            $auth = '';
+            if ( preg_match( '#github\.com[/:]([^/]+)/([^/]+?)(?:\.git)?/?$#', $origin, $matches ) ) {
+                // Plugin folders are named hcpp-<plugin>; /etc/hestiacp/hooks
+                // uses the repo name instead
+                $name = preg_replace( '/^hcpp-/', '', basename( $folder ) );
+                if ( $name === 'hooks' ) {
+                    $name = preg_replace( '/^hcpp-/', '', $matches[2] );
+                }
+                $auth = $this->get_git_auth_args( $name );
+            }
+            $attempts = $auth !== '' ? [ $auth, '' ] : [ '' ];
+            $output = '';
+            foreach ( $attempts as $prefix ) {
+                $output = '';
+                $success = true;
+                foreach ( $commands as $args ) {
+                    $cmd = 'cd ' . $folder . ' && GIT_TERMINAL_PROMPT=0 git ' . $prefix . ' ' . $args;
+                    $this->log( $cmd );
+                    $lines = [];
+                    exec( $cmd . ' 2>&1', $lines, $code );
+                    $chunk = implode( "\n", $lines );
+                    $output .= $chunk;
+                    $this->log( $chunk );
+                    if ( $code !== 0 ) {
+                        $success = false;
+                        break;
+                    }
+                }
+                if ( $success ) {
+                    return $output;
+                }
+                if ( $prefix !== '' ) {
+                    $this->log( 'Git command failed with the stored GitHub token; retrying without credentials' );
+                }
+            }
+            return $output;
         }
 
         /**
@@ -578,6 +706,9 @@ if ( !class_exists( 'HCPP') ) {
             // Create the HCPP directory structure
             @mkdir( '/usr/local/hestia/data/hcpp/installed', 0755, true );
             @mkdir( '/usr/local/hestia/data/hcpp/uninstallers', 0755, true );
+            if ( !is_dir( '/usr/local/hestia/data/hcpp/tokens' ) ) {
+                @mkdir( '/usr/local/hestia/data/hcpp/tokens', 0700, true );
+            }
 
             // Append to /etc/hestiacp/local.conf
             $local_conf = '';
@@ -855,8 +986,13 @@ if ( !class_exists( 'HCPP') ) {
          */
         public function remove() {
 
-            // Remove data folder,local.conf, v-invoke-plugin, and restore original php.ini
-            shell_exec( 'rm -rf /usr/local/hestia/data/hcpp' );
+            // Remove data folder (keeping any stored GitHub tokens), local.conf,
+            // v-invoke-plugin, and restore original php.ini
+            if ( is_dir( '/usr/local/hestia/data/hcpp/tokens' ) ) {
+                shell_exec( 'find /usr/local/hestia/data/hcpp -mindepth 1 -maxdepth 1 ! -name tokens -exec rm -rf {} +' );
+            } else {
+                shell_exec( 'rm -rf /usr/local/hestia/data/hcpp' );
+            }
             shell_exec( 'rm -f /etc/hestiacp/local.conf' );
             shell_exec( 'rm -f /usr/local/hestia/bin/v-invoke-plugin' );
             $this->restore_backup( '/usr/local/hestia/php/lib/php.ini' );
@@ -1057,12 +1193,13 @@ if ( !class_exists( 'HCPP') ) {
             if ( ltrim($installed_version, 'v') != ltrim($latest_version, 'v') && $latest_version != '' ) {
 
                 // Do a force reset on the repo to avoid merge conflicts, and obtain found latest version
-                $cmd = 'cd /etc/hestiacp/hooks && git reset --hard';
-                $cmd .= ' && git clean -f -d';
-                $cmd .= ' && git fetch origin tag ' . $latest_version . ' && git checkout tags/' . $latest_version;
                 $this->log( 'Update HestiaCP-Pluginable from ' . $installed_version . ' to ' . $latest_version);
-                $this->log( $cmd );
-                $this->log( shell_exec( $cmd ) );
+                $this->log( $this->run_git_commands( '/etc/hestiacp/hooks', [
+                    'reset --hard',
+                    'clean -f -d',
+                    'fetch origin tag ' . $latest_version,
+                    'checkout tags/' . $latest_version
+                ] ) );
 
                 // Run the post_install.sh script
                 $cmd = 'cd /etc/hestiacp/hooks && /etc/hestiacp/hooks/post_install.sh';
@@ -1148,12 +1285,13 @@ if ( !class_exists( 'HCPP') ) {
                         if ( ltrim($installed_version, 'v') != ltrim($latest_version,'v') && $latest_version != '' && strlen( $installed_version ) < 18 ) {
 
                             // Do a force reset on the repo to avoid merge conflicts, and obtain found latest version
-                            $cmd = 'cd ' . $subfolder . ' && git reset --hard';
-                            $cmd .= ' && git clean -f -d';
-                            $cmd .= ' && git fetch origin tag ' . $latest_version . ' && git checkout tags/' . $latest_version;
                             $this->log( 'Update ' . $subfolder . ' from ' . $installed_version . ' to ' . $latest_version);
-                            $this->log( $cmd );
-                            $this->log( shell_exec( $cmd ) );
+                            $this->log( $this->run_git_commands( $subfolder, [
+                                'reset --hard',
+                                'clean -f -d',
+                                'fetch origin tag ' . $latest_version,
+                                'checkout tags/' . $latest_version
+                            ] ) );
 
                             // Run the update script if it exists
                             if ( file_exists( $subfolder . '/update' ) ) {
