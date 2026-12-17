@@ -93,8 +93,8 @@ A number of plugins that use HestiaCP-Pluginable have been updated to the 2.X AP
 * [HCPP-VitePress](https://github.com/virtuosoft-dev/hcpp-vitepress)
 * [HCPP-NodeRED](https://github.com/virtuosoft-dev/hcpp-nodered)
 * [HCPP-NodeBB](https://github.com/virtuosoft-dev/hcpp-nodebb)
-* [HCPP-Gitea](https://github.com/virtuosoft-dev/hcpp-gitea)
 * [HCPP-Ghost](https://github.com/virtuosoft-dev/hcpp-ghost)
+* [HCPP-Gitea](https://github.com/virtuosoft-dev/hcpp-gitea)
 
 <!--
 * [HCPP-WebDAV](https://github.com/virtuosoft-dev/hcpp-webdav)
