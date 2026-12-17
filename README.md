@@ -107,6 +107,7 @@ A number of plugins that use HestiaCP-Pluginable have been updated to the 2.X AP
 * [HCPP-NodeBB](https://github.com/virtuosoft-dev/hcpp-nodebb)
 * [HCPP-VSCode](https://github.com/virtuosoft-dev/hcpp-vscode)
 * [HCPP-Ghost](https://github.com/virtuosoft-dev/hcpp-ghost)
+* [HCPP-Gitea](https://github.com/virtuosoft-dev/hcpp-gitea)
 * [HCPP-Go](https://github.com/virtuosoft-dev/hcpp-go)
 -->
 
