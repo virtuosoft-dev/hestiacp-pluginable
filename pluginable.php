@@ -409,8 +409,11 @@ if ( !class_exists( 'HCPP') ) {
          * Read the optional GitHub token for a plugin from the tokens
          * directory (/usr/local/hestia/data/hcpp/tokens). The token file is
          * named after the plugin without its hcpp- prefix and with the .tkn
-         * extension, e.g. tokens/webscale.tkn for hcpp-webscale; the file
-         * content is the token itself. Git authenticates as x-access-token.
+         * extension, e.g. tokens/webscale.tkn for hcpp-webscale. The first
+         * non-comment line holds the token itself, optionally prefixed with
+         * the git username ("username:token"): fine-grained tokens need the
+         * token owner's GitHub login, while classic and GitHub App tokens
+         * accept the default x-access-token.
          *
          * @param string $name The plugin name (hcpp- prefix optional).
          * @return array|null ['user' => ..., 'token' => ..., 'file' => ...] or null.
@@ -425,18 +428,34 @@ if ( !class_exists( 'HCPP') ) {
             if ( !is_file( $file ) || !is_readable( $file ) ) {
                 return null;
             }
-            $token = @file_get_contents( $file );
-            if ( $token === false ) {
+            $contents = @file_get_contents( $file );
+            if ( $contents === false ) {
                 return null;
             }
-            $token = trim( $token );
+            $token = '';
+            foreach ( preg_split( '/\r\n|\r|\n/', $contents ) as $line ) {
+                $line = trim( preg_replace( '/#.*/', '', $line ) );
+                if ( $line !== '' ) {
+                    $token = $line;
+                    break;
+                }
+            }
             if ( $token === '' ) {
                 return null;
+            }
+            $user = 'x-access-token';
+            $colon = strpos( $token, ':' );
+            if ( $colon !== false ) {
+                $user = substr( $token, 0, $colon );
+                $token = substr( $token, $colon + 1 );
+                if ( !preg_match( '/^[A-Za-z0-9][A-Za-z0-9-]*$/', $user ) || $token === '' ) {
+                    return null;
+                }
             }
             if ( ( @fileperms( $file ) & 0004 ) !== 0 ) {
                 $this->log( 'Warning: ' . $file . ' is world-readable; make it 0600' );
             }
-            return [ 'user' => 'x-access-token', 'token' => $token, 'file' => $file ];
+            return [ 'user' => $user, 'token' => $token, 'file' => $file ];
         }
 
         /**
@@ -453,9 +472,9 @@ if ( !class_exists( 'HCPP') ) {
                 return '';
             }
             $file = $credentials['file'];
-            $helper = '!f() { if [ "$1" = get ]; then echo username=' . $credentials['user']
-                . '; echo "password=$(' . "sed -n 's/#.*//; /[^[:space:]]/p' " . $file
-                . ' | head -1 | tr -d \'[:space:]\')"; fi; }; f';
+            $helper = '!f() { if [ "$1" = get ]; then l=$(' . "sed -n 's/#.*//; /[^[:space:]]/p' " . $file
+                . ' | head -1 | tr -d \'[:space:]\'); echo username=' . $credentials['user']
+                . '; echo "password=${l#*:}"; fi; }; f';
             return '-c credential.helper=' . escapeshellarg( $helper );
         }
 
